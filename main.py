@@ -1,13 +1,21 @@
 import re
 from datetime import datetime, timedelta
-import cv2
-import numpy as np
-import easyocr
 from fastapi import FastAPI, HTTPException, Depends, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy import Column, Integer, String, Float, DateTime, create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
+
+try:
+    import cv2
+    import numpy as np
+    import easyocr
+    OCR_AVAILABLE = True
+except ImportError:
+    cv2 = None
+    np = None
+    easyocr = None
+    OCR_AVAILABLE = False
 
 # --- Database Setup (SQLite, free & local) ---
 DATABASE_URL = "sqlite:///./toll.db"
@@ -58,7 +66,7 @@ class TollScanRequest(BaseModel):
 # --- FastAPI App ---
 app = FastAPI(title="ANPR Automatic Toll System")
 
-# Enable CORS so React frontend (localhost:5173) can call this API
+# Enable CORS so React frontend (Vercel & localhost:5173) can call this API
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -67,8 +75,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# --- OCR Setup (initialized once in memory) ---
-reader = easyocr.Reader(['en'], gpu=False)
+# --- OCR Setup (initialized only when OCR libraries are installed) ---
+reader = easyocr.Reader(['en'], gpu=False) if OCR_AVAILABLE else None
 DICT_CHAR_TO_INT = {'O': '0', 'I': '1', 'J': '3', 'A': '4', 'G': '6', 'S': '5', 'Z': '2'}
 DICT_INT_TO_CHAR = {'0': 'O', '1': 'I', '3': 'J', '4': 'A', '6': 'G', '5': 'S', '2': 'Z'}
 
@@ -103,7 +111,10 @@ def get_db():
 
 @app.get("/")
 def root():
-    return {"message": "ANPR Toll API is running"}
+    return {
+        "message": "ANPR Toll API is running",
+        "ocr_available": OCR_AVAILABLE,
+    }
 
 
 @app.get("/vehicles")
@@ -217,6 +228,12 @@ def scan_and_deduct_toll(req: TollScanRequest, db: Session = Depends(get_db)):
 async def scan_image_and_deduct_toll(
     file: UploadFile = File(...), db: Session = Depends(get_db)
 ):
+    if not OCR_AVAILABLE or reader is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Image OCR is disabled on the cloud free tier. Use manual plate scan or local camera_toll.py.",
+        )
+
     contents = await file.read()
     np_arr = np.frombuffer(contents, np.uint8)
     img = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
